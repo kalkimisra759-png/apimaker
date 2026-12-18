@@ -1,15 +1,18 @@
 {
   "name": "run_opencode_job",
-  "description": "Start a remote coding job: OpenCode (with the chosen model) edits a GitHub repo on a GitHub Actions Linux runner, pushes a branch and opens a PR. Returns a job_id to poll.",
+  "description": "Delegate a coding or media task to a remote OpenCode runner (GitHub Actions Linux). OpenCode edits the target GitHub repo with the chosen model, pushes branch opencode/<job_id> and opens a PR. Optionally also generates an image (OpenAI Images) and commits it into the same branch. Returns a job_id; poll get_job_status until succeeded/failed, then report pr_url/branch to the user.",
   "parameters": {
     "type": "object",
     "required": ["repo", "prompt"],
     "properties": {
-      "repo":   {"type": "string", "description": "owner/name of repo to edit"},
-      "prompt": {"type": "string", "description": "Task for OpenCode, e.g. 'fix the failing tests in tests/'"},
-      "model":  {"type": "string", "description": "provider/model#variant, e.g. anthropic/claude-sonnet-4-5", "default": "anthropic/claude-sonnet-4-5"},
+      "repo":   {"type": "string", "description": "owner/name of repo to edit, e.g. kalkimisra759-png/apimaker"},
+      "prompt": {"type": "string", "description": "Task for OpenCode: code fix/feature, or a text/document file to write, e.g. 'fix the failing tests in tests/' or 'write docs/usage.md explaining X'"},
+      "model":  {"type": "string", "description": "provider/model#variant for the coding model", "default": "anthropic/claude-sonnet-4-5"},
       "ref":    {"type": "string", "default": "main"},
-      "open_pr":{"type": "boolean", "default": true}
+      "open_pr":{"type": "boolean", "default": true},
+      "image_prompt": {"type": "string", "description": "Optional: also generate this image and commit it into the repo (needs OPENAI_API_KEY secret on the GitHub repo). E.g. 'minimal flat illustration of a solar cooker, orange/teal'"},
+      "image_file": {"type": "string", "description": "Path for the generated image inside the repo", "default": "generated-image.png"},
+      "image_model": {"type": "string", "description": "OpenAI image model", "default": "gpt-image-1"}
     }
   },
   "request": {
@@ -21,6 +24,8 @@
   "poll": {
     "method": "GET",
     "url": "${APIMAKER_BASE_URL}/v1/jobs/{id}",
-    "done_when": "status in [succeeded, failed]"
+    "headers": {"Authorization": "Bearer ${APIMAKER_TOKEN}"},
+    "done_when": "status in [succeeded, failed]",
+    "then": "report pr_url (or run_url) to the user"
   }
 }

@@ -44,6 +44,10 @@ class JobIn(BaseModel):
     ref: str = "main"
     branch: str | None = None
     open_pr: bool = True
+    image_prompt: str | None = Field(None, max_length=2000,
+        description="If set, generate this image (OpenAI Images, needs OPENAI_API_KEY secret) and commit it into the repo")
+    image_file: str = "generated-image.png"
+    image_model: str = "gpt-image-1"
     client: str = "api"          # api | telegram | hermes | ...
 
 class CallbackIn(BaseModel):
@@ -56,6 +60,8 @@ def create_and_dispatch(payload: JobIn) -> dict:
     if not REPO_RE.match(payload.repo): raise HTTPException(422, "repo must be owner/name")
     if not MODEL_RE.match(payload.model): raise HTTPException(422, "model must be provider/model[#variant]")
     if payload.branch and not BRANCH_RE.match(payload.branch): raise HTTPException(422, "bad branch")
+    if not re.fullmatch(r"[\w./-]+\.(png|jpg|jpeg|webp)", payload.image_file) or ".." in payload.image_file:
+        raise HTTPException(422, "image_file must be a plain .png/.jpg/.webp path without '..'")
     job = store.create(repo=payload.repo, ref=payload.ref, branch=payload.branch,
                        model=payload.model, prompt=payload.prompt, client=payload.client)
     inputs = {
@@ -64,6 +70,9 @@ def create_and_dispatch(payload: JobIn) -> dict:
         "branch": payload.branch or f"opencode/{job['id']}",
         "open_pr": "true" if payload.open_pr else "false",
         "callback_url": f"{PUBLIC_BASE_URL}/v1/jobs/{job['id']}/callback" if PUBLIC_BASE_URL else "",
+        "image_prompt": payload.image_prompt or "",
+        "image_file": payload.image_file,
+        "image_model": payload.image_model,
     }
     store.update(job["id"], branch=inputs["branch"])
     try:

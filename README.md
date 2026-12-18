@@ -128,6 +128,9 @@ curl -X POST $BASE/v1/jobs \
 | `ref` | | `main` | Branch/tag of `repo` to start from |
 | `branch` | | `opencode/<job_id>` | Branch the changes are pushed to |
 | `open_pr` | | `true` | Open a PR from that branch when changes exist |
+| `image_prompt` | | — | Also generate this image (OpenAI Images) and commit it into the repo — needs the `OPENAI_API_KEY` GitHub secret (§6) |
+| `image_file` | | `generated-image.png` | Path inside the repo for that image |
+| `image_model` | | `gpt-image-1` | OpenAI image model, e.g. `dall-e-3` |
 | `client` | | `api` | Free-form label (`api`, `telegram`, `hermes`, …) stored on the job |
 
 Response: the job object — `id`, `status` (`queued → dispatched → running →
@@ -188,6 +191,9 @@ Register `clients/hermes_tool.json` as an HTTP tool named `run_opencode_job`
 with your `$BASE`/`API_TOKEN` substituted. It POSTs a job, the agent polls
 `GET /v1/jobs/{id}` until `succeeded`/`failed`, then reads `pr_url`.
 Any other agent framework can do the same with three HTTP calls.
+**Full step-by-step Hermes setup** (tool registration, system-prompt text to
+copy, example code/image/text conversations, delivery mechanics):
+**[`docs/hermes-agent-setup.md`](docs/hermes-agent-setup.md)**.
 
 ### Telegram bot
 
@@ -218,7 +224,7 @@ review is the safety gate.
 | **Code** (new features, bug fixes, refactors, tests) | ✅ core use | `"Fix the failing tests in tests/ …"`, `"Add a /health endpoint to app/main.py …"` |
 | **Text files** (`.md`, `.txt`, articles, summaries) | ✅ | `"Write a 4-sentence paragraph about solar cooking and save it as SOLAR_TEXT.md …"` — verified live (PR #2) |
 | **Documents** (README, specs, reports) | ✅ markdown natively; PDF/DOCX via tools on the runner (e.g. pandoc is preinstalled on `ubuntu-latest`) | `"Write docs/usage.md …"`, `"Convert docs/spec.md to PDF at docs/spec.pdf using pandoc"` |
-| **Images** | ⚠️ indirectly — OpenCode has no built-in image generator, but it can **write and run code** that creates images (Python/Pillow/matplotlib, diagrams-as-code, SVG) and commit the result | `"Write a Python script using Pillow that draws a 1200×630 OG image …, run it, and commit og.png"` |
+| **Images** | ✅ built-in step — set `image_prompt` (+ optional `image_file`, `image_model`); the workflow calls `scripts/gen_image.py` (OpenAI Images API, needs `OPENAI_API_KEY` secret) and commits the PNG into the same branch/PR. OpenCode can also draw via code (Pillow/matplotlib/SVG) if the prompt asks | `"image_prompt": "minimal flat illustration of a solar cooker, orange/teal"`, `"image_file": "assets/hero.png"` |
 | **Data / spreadsheets** | ✅ via code (csv, json; openpyxl if the script installs it) | `"Parse data.csv and write summary.json with per-category totals"` |
 | Anything a shell + editor can do on Linux | ✅ | install deps, run tests/linters, generate files — within the 60-min job timeout |
 
@@ -266,6 +272,8 @@ app/github_client.py   workflow_dispatch + run tracking
 app/store.py           SQLite job store
 .github/workflows/opencode.yml   the runner: checkout → install OpenCode → run → push → PR → callback
 clients/hermes_tool.json         tool definition for Hermes/any agent
+docs/hermes-agent-setup.md       Hermes setup guide (code + image delivery)
+scripts/gen_image.py             OpenAI Images helper used by the workflow
 examples/curl.sh       submit-and-poll script
 tests/test_api.py      API tests (mocked GitHub) — `pytest tests/`
 ```

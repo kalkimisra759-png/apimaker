@@ -32,9 +32,21 @@ def test_job_lifecycle():
     assert c.post(f"/v1/jobs/{job['id']}/callback", headers={"X-Callback-Secret": "wrong"},
                   json={"status": "failed"}).status_code == 401
 
+def test_image_fields_passed_to_workflow():
+    captured = {}
+    m.gh.dispatch = lambda inputs: captured.update(inputs)
+    r = c.post("/v1/jobs", headers=H, json={"repo": "me/myrepo", "prompt": "add hero image",
+             "image_prompt": "flat illustration of a solar cooker", "image_file": "assets/hero.png"})
+    assert r.status_code == 202, r.text
+    assert captured["image_prompt"] == "flat illustration of a solar cooker"
+    assert captured["image_file"] == "assets/hero.png"
+    assert captured["image_model"] == "gpt-image-1"
+
 def test_validation():
     assert c.post("/v1/jobs", headers=H, json={"repo": "nope", "prompt": "x"}).status_code == 422
     assert c.post("/v1/jobs", headers=H, json={"repo": "a/b", "prompt": "x", "model": "badmodel"}).status_code == 422
+    assert c.post("/v1/jobs", headers=H, json={"repo": "a/b", "prompt": "x", "image_file": "../evil.png"}).status_code == 422
+    assert c.post("/v1/jobs", headers=H, json={"repo": "a/b", "prompt": "x", "image_file": "notes.txt"}).status_code == 422
     assert c.get("/v1/jobs/missing-id", headers=H).status_code == 404
 
 def test_telegram_run_and_status():
