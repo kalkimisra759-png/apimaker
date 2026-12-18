@@ -40,6 +40,19 @@ def test_model_placeholder_rejected():
     p.handle_message("42", "/model provider/model", send=send)
     assert "placeholder" in msgs[0][1]
 
+def test_cli_text_parses_last_text_event():
+    log = '{"type":"text","part":{"text":"first"}}\nnot json\n{"type":"text","part":{"text":"second"}}\n'
+    assert p._cli_text(log) == "second"
+
+def test_chat_reply_retries_once(monkeypatch):
+    calls = []
+    def flaky(messages):
+        calls.append(1)
+        if len(calls) == 1: raise RuntimeError("boom")
+        return "recovered"
+    monkeypatch.setattr(p, "_chat_once", flaky)
+    assert p.chat_reply("retry-chat", "hi") == "recovered" and len(calls) == 2
+
 def test_bad_run_usage():
     msgs, send = _send_cap()
     p.handle_message("42", "/run nope", send=send)

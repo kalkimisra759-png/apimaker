@@ -35,9 +35,11 @@ from app.main import JobIn, REPO_RE, MODEL_RE
 chat_history: dict[str, list] = {}   # chat_id -> [{role, content}] (capped)
 CHAT_MODEL = os.getenv("CHAT_MODEL", "opencode/big-pickle")
 SYSTEM = ("You are x_origin_bot, a friendly Telegram assistant linked to the apimaker "
-          "remote-coding system. Answer normal chat normally and concisely. "
+          "remote-coding system. Answer normal chat normally and concisely (under ~350 words). "
+          "For very long texts or files, suggest /run owner/repo <task> to create a file instead. "
           "If the user wants code created/fixed in a GitHub repo, tell them to use "
           "/run owner/repo <task> and name a model with /model.")
+_chat_lock = threading.Lock()   # serialize: one opencode CLI chat at a time (avoids standalone-server contention)
 
 def _http_chat(url, key, model, messages):
     r = httpx.post(url, headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
@@ -45,42 +47,59 @@ def _http_chat(url, key, model, messages):
     r.raise_for_status()
     return r.json()["choices"][0]["message"]["content"].strip()
 
-def _cli_chat(messages, model):
-    """Fallback when no API key: local `opencode run` (works keyless for free models here)."""
-    prompt = "\n".join(f"{x['role']}: {x['content']}" for x in messages)
-    out = subprocess.run(["opencode", "run", "--standalone", "--format", "json", "--model", model, prompt],
-                         cwd="/tmp", capture_output=True, text=True, timeout=180)
-    if out.returncode != 0:
-        raise RuntimeError(f"opencode rc={out.returncode}: {out.stderr[-300:]}")
+def _cli_text(stdout: str) -> str:
+    """Last text part from `opencode run --format json` event lines."""
     text = ""
-    for line in out.stdout.splitlines():
+    for line in stdout.splitlines():
         try: ev = _json.loads(line)
         except Exception: continue
         part = ev.get("part") or {}
         if ev.get("type") == "text" and part.get("text"): text = part["text"]
-    if not text: raise RuntimeError("opencode returned no text")
     return text.strip()
+
+def _cli_chat(messages, model):
+    """Fallback when no API key: local `opencode run` (works keyless for free models here)."""
+    prompt = "\n".join(f"{x['role']}: {x['content']}" for x in messages)
+    # Fresh cwd per call: a shared cwd lets the opencode session DB balloon until
+    # compaction fails ("Compaction summary reached the output token limit").
+    # History is already in the flattened prompt, so no session reuse is needed.
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix="apimaker-chat-") as td:
+        out = subprocess.run(["opencode", "run", "--standalone", "--format", "json", "--model", model, prompt],
+                             cwd=td, capture_output=True, text=True, timeout=180)
+    text = _cli_text(out.stdout)
+    if out.returncode != 0 and not text:
+        # opencode reports many failures as JSON events on stdout, not stderr — include both
+        raise RuntimeError(f"opencode rc={out.returncode} stderr={out.stderr[-200:]!r} stdout_tail={out.stdout[-400:]!r}")
+    if not text: raise RuntimeError(f"opencode returned no text (rc={out.returncode}) stdout_tail={out.stdout[-400:]!r}")
+    return text
+
+def _chat_once(messages):
+    if os.getenv("OPENAI_API_KEY"):
+        return _http_chat("https://api.openai.com/v1/chat/completions", os.environ["OPENAI_API_KEY"],
+                          os.getenv("CHAT_MODEL_OPENAI", "gpt-4o-mini"), messages)
+    if os.getenv("GOOGLE_GENERATIVE_AI_API_KEY"):
+        return _http_chat("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+                          os.environ["GOOGLE_GENERATIVE_AI_API_KEY"],
+                          os.getenv("CHAT_MODEL_GEMINI", "gemini-2.5-flash"), messages)
+    if os.getenv("OPENCODE_API_KEY"):
+        return _http_chat("https://opencode.ai/zen/v1/chat/completions", os.environ["OPENCODE_API_KEY"],
+                          "big-pickle" if CHAT_MODEL.startswith("opencode/") else CHAT_MODEL, messages)
+    return _cli_chat(messages, CHAT_MODEL)
 
 def chat_reply(chat_id: str, text: str) -> str:
     hist = chat_history.setdefault(chat_id, [])
     messages = [{"role": "system", "content": SYSTEM}] + hist + [{"role": "user", "content": text}]
-    try:
-        if os.getenv("OPENAI_API_KEY"):
-            reply = _http_chat("https://api.openai.com/v1/chat/completions", os.environ["OPENAI_API_KEY"],
-                               os.getenv("CHAT_MODEL_OPENAI", "gpt-4o-mini"), messages)
-        elif os.getenv("GOOGLE_GENERATIVE_AI_API_KEY"):
-            reply = _http_chat("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
-                               os.environ["GOOGLE_GENERATIVE_AI_API_KEY"],
-                               os.getenv("CHAT_MODEL_GEMINI", "gemini-2.5-flash"), messages)
-        elif os.getenv("OPENCODE_API_KEY"):
-            reply = _http_chat("https://opencode.ai/zen/v1/chat/completions", os.environ["OPENCODE_API_KEY"],
-                               "big-pickle" if CHAT_MODEL.startswith("opencode/") else CHAT_MODEL, messages)
-        else:
-            reply = _cli_chat(messages, CHAT_MODEL)
-    except Exception as e:
-        print(f"chat backend failed: {e}", flush=True)
-        return ("Sorry, my chat brain is unavailable right now (backend error). "
-                "Coding commands still work: /run owner/repo <task>, /model, /models, /status <job_id>.")
+    reply = None
+    with _chat_lock:
+        for attempt in (1, 2, 3):
+            try:
+                reply = _chat_once(messages); break
+            except Exception as e:
+                print(f"chat backend attempt {attempt} failed: {e}", flush=True)
+    if reply is None:
+        return ("Sorry, my chat brain is unavailable right now (backend error, tried 3 times). "
+                "Please retry in a moment. Coding commands still work: /run owner/repo <task>, /model, /models, /status <job_id>.")
     hist.append({"role": "user", "content": text}); hist.append({"role": "assistant", "content": reply})
     del hist[:-20]  # keep last 20 messages (~10 turns)
     return reply
