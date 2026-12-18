@@ -202,7 +202,12 @@ copy, example code/image/text conversations, delivery mechanics):
    senders with `TELEGRAM_ALLOWED_CHAT_IDS` (your numeric chat id).
 2. Point the webhook at the API:
    `https://api.telegram.org/bot<TOKEN>/setWebhook?url=https://<host>/telegram/webhook&secret_token=<TELEGRAM_WEBHOOK_SECRET>`
-3. Commands in chat:
+3. **No public URL? Use polling mode instead** (this branch):
+   `python3 telegram_bot_poller.py` — same commands, bot identified via
+   `getMe`, commands/description registered on startup, **open to all chats**
+   unless `TELEGRAM_ALLOWED_CHAT_IDS` is set. Verified live with
+   `@x_origin_bot`. Requires `TELEGRAM_BOT_TOKEN` in `.env` (never commit it).
+4. Commands in chat:
 
 | Command | Effect |
 |---|---|
