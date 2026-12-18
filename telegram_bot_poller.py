@@ -114,7 +114,7 @@ def handle_message(chat_id: str, text: str, send=None):
                      "`/models` — list all models\n"
                      "`/status <job_id>` — check a job")
     if text.startswith("/models"):
-        lines = ["Coding models (use with /model and /run):"] + [f"• {x}" for x in m.DEFAULT_MODELS] + \
+        lines = ["Free models — no API key needed (use with /model and /run):"] + [f"• {x}" for x in m.DEFAULT_MODELS] + \
                 ["", f"Chat model: {CHAT_MODEL}", "Any provider/model#variant works — /model sets it per chat."]
         return send(chat_id, "\n".join(lines))
     if text.startswith("/model"):

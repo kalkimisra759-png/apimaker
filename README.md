@@ -168,10 +168,17 @@ is on GitHub (check `run_url`).
 Per job, in the `model` field — format `provider/model#variant`:
 
 ```text
-anthropic/claude-sonnet-4-5     anthropic/claude-opus-4-5
-openai/gpt-5-codex              google/gemini-2.5-pro
-opencode/big-pickle             # free Zen model, no key needed (verified live)
+opencode/big-pickle                  opencode/deepseek-v4.1-flash-free
+opencode/flint-v1.1-free             opencode/hy4-flash-free
+opencode/iceman-free                 opencode/mimo-v2.6-flash-free
+opencode/muse-ember-1.1-free         opencode/nemotron-3.5-lightning-free
+opencode/nemotron-3.5-super-vl-free  opencode/subq-savant-1.4-free
 ```
+
+These are the free models from `opencode models` — verified working keyless
+in live tests. `big-pickle` is the default. (Paid providers like Anthropic/
+OpenAI/Google also work if you add their keys as GitHub secrets, §2 — they
+are simply not in the default free list.)
 
 Any model id OpenCode supports works; the API only checks the shape
 `provider/model[#variant]` and passes it to `opencode run --model …`.

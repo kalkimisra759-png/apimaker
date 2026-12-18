@@ -17,7 +17,8 @@ H = {"Authorization": "Bearer test-token"}
 def test_health_and_auth():
     assert c.get("/health").json()["ok"] is True
     assert c.get("/v1/models").status_code == 401
-    assert "anthropic/claude-sonnet-4-5" in c.get("/v1/models", headers=H).json()["models"]
+    ms = c.get("/v1/models", headers=H).json()["models"]
+    assert "opencode/big-pickle" in ms and "opencode/deepseek-v4.1-flash-free" in ms
 
 def test_job_lifecycle():
     r = c.post("/v1/jobs", headers=H, json={"repo": "me/myrepo", "prompt": "fix tests",

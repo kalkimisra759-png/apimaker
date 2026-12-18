@@ -39,7 +39,7 @@ def test_plain_text_goes_to_chat(monkeypatch):
 def test_models_command_lists_all():
     msgs, send = _send_cap()
     p.handle_message("42", "/models", send=send)
-    assert msgs and "opencode/big-pickle" in msgs[0][1] and "claude-sonnet" in msgs[0][1]
+    assert msgs and "opencode/big-pickle" in msgs[0][1] and "deepseek-v4.1-flash-free" in msgs[0][1]
 
 def test_model_placeholder_rejected():
     msgs, send = _send_cap()
