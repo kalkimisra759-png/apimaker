@@ -1,8 +1,3 @@
-import os, sys
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-os.environ.update(API_TOKEN="test-token", CALLBACK_SECRET="cb-test", JOBS_DB="/tmp/opencode/test-jobs.db")
-os.makedirs("/tmp/opencode", exist_ok=True)
-
 from fastapi.testclient import TestClient
 import app.main as m
 

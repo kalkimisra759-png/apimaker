@@ -1,9 +1,3 @@
-import os, sys
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-for k, v in dict(API_TOKEN="t", CALLBACK_SECRET="c", JOBS_DB="/tmp/opencode/tg-test-jobs.db",
-                 TELEGRAM_BOT_TOKEN="fake-token").items():
-    os.environ.setdefault(k, v)
-
 import telegram_bot_poller as p
 
 def _send_cap():

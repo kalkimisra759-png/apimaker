@@ -37,7 +37,7 @@ class GitHubClient:
         for run in r.json().get("workflow_runs", []):
             created = run.get("created_at", "")
             try:
-                from datetime import datetime, timezone
+                from datetime import datetime
                 ts = datetime.fromisoformat(created.replace("Z", "+00:00")).timestamp()
             except ValueError:
                 continue
