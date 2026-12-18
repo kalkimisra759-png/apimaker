@@ -37,10 +37,14 @@ ALLOWED = {s for s in os.getenv("TELEGRAM_ALLOWED_CHAT_IDS", "").split(",") if s
 
 
 def tg_send(chat_id: str, text: str):
-    if TG_TOKEN:
-        httpx.post(f"{API}/sendMessage",
-                   json={"chat_id": chat_id, "text": text[:4000], "parse_mode": "Markdown"},
-                   timeout=30)
+    if not TG_TOKEN: return
+    payload = {"chat_id": chat_id, "text": text[:4000], "parse_mode": "Markdown"}
+    r = httpx.post(f"{API}/sendMessage", json=payload, timeout=30)
+    if not r.json().get("ok"):   # e.g. Markdown parse error — retry as plain text, and log it
+        print(f"sendMessage rejected ({r.text[:200]}); retrying plain", flush=True)
+        r = httpx.post(f"{API}/sendMessage",
+                       json={"chat_id": chat_id, "text": text[:4000]}, timeout=30)
+        print(f"plain retry ok={r.json().get('ok')}", flush=True)
 
 
 def handle_message(chat_id: str, text: str, send=None):
@@ -57,9 +61,13 @@ def handle_message(chat_id: str, text: str, send=None):
         parts = text.split(None, 1)
         if len(parts) < 2:
             return send(chat_id, f"Current model: {m.tg_state.get(chat_id, m.DEFAULT_MODEL)}\nUsage: /model provider/model")
-        if MODEL_RE.match(parts[1].strip()):
-            m.tg_state[chat_id] = parts[1].strip()
-            return send(chat_id, f"Model set: {parts[1].strip()}")
+        cand = parts[1].strip()
+        if cand == "provider/model":
+            return send(chat_id, "That's the placeholder format, not a real model. "
+                         "Use e.g. /model opencode/big-pickle (free), /model anthropic/claude-sonnet-4-5, /model google/gemini-2.5-pro")
+        if MODEL_RE.match(cand):
+            m.tg_state[chat_id] = cand
+            return send(chat_id, f"Model set: {cand}")
         return send(chat_id, "Model must look like provider/model[#variant], e.g. opencode/big-pickle")
     if text.startswith("/run"):
         parts = text.split(None, 2)
@@ -79,7 +87,12 @@ def handle_message(chat_id: str, text: str, send=None):
             return send(chat_id, "Job not found. Usage: /status <job_id>")
         extra = job.get("pr_url") or job.get("run_url") or job.get("branch_url") or job.get("error") or ""
         return send(chat_id, f"Job `{job['id']}` on {job['repo']}: *{job['status']}*\n{extra}")
-    return None
+    # Plain text (questions, greetings): never stay silent — explain what the bot does
+    return send(chat_id, "I run coding jobs on GitHub via OpenCode — I don't chat or answer general questions. "
+                 "To create/fix code or files in a repo, send:\n"
+                 "/run owner/repo <task>\n"
+                 "e.g. /run kalkimisra759-png/apimaker write a short note file explaining speech synthesis in SPEECH.md\n"
+                 "Commands: /model (pick model) /status <job_id> /start (help)")
 
 
 def setup_bot():

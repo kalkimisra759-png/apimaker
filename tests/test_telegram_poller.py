@@ -30,6 +30,16 @@ def test_model_command_validation():
     p.handle_message("42", "/model nonsense", send=send)
     assert "provider/model" in msgs[0][1]
 
+def test_plain_text_gets_helpful_reply():
+    msgs, send = _send_cap()
+    p.handle_message("42", "hi, what is speech synthesis?", send=send)
+    assert msgs and "/run owner/repo" in msgs[0][1]
+
+def test_model_placeholder_rejected():
+    msgs, send = _send_cap()
+    p.handle_message("42", "/model provider/model", send=send)
+    assert "placeholder" in msgs[0][1]
+
 def test_bad_run_usage():
     msgs, send = _send_cap()
     p.handle_message("42", "/run nope", send=send)
