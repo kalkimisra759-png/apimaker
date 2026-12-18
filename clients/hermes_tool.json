@@ -7,7 +7,7 @@
     "properties": {
       "repo":   {"type": "string", "description": "owner/name of repo to edit, e.g. kalkimisra759-png/apimaker"},
       "prompt": {"type": "string", "description": "Task for OpenCode: code fix/feature, or a text/document file to write, e.g. 'fix the failing tests in tests/' or 'write docs/usage.md explaining X'"},
-      "model":  {"type": "string", "description": "provider/model#variant for the coding model", "default": "anthropic/claude-sonnet-4-5"},
+      "model":  {"type": "string", "description": "Free model id (see GET /v1/models): opencode/big-pickle, opencode/deepseek-v4.1-flash-free, opencode/muse-ember-1.1-free, ...", "default": "opencode/big-pickle"},
       "ref":    {"type": "string", "default": "main"},
       "open_pr":{"type": "boolean", "default": true},
       "image_prompt": {"type": "string", "description": "Optional: also generate this image and commit it into the repo (needs OPENAI_API_KEY secret on the GitHub repo). E.g. 'minimal flat illustration of a solar cooker, orange/teal'"},

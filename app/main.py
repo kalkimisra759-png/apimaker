@@ -16,7 +16,7 @@ from app.github_client import GitHubClient, GitHubError
 
 API_TOKEN = os.getenv("API_TOKEN", "")
 CALLBACK_SECRET = os.getenv("CALLBACK_SECRET", "")
-DEFAULT_MODEL = os.getenv("DEFAULT_MODEL", "anthropic/claude-sonnet-4-5")
+DEFAULT_MODEL = os.getenv("DEFAULT_MODEL", "opencode/big-pickle")
 PUBLIC_BASE_URL = os.getenv("PUBLIC_BASE_URL", "").rstrip("/")
 
 store = Store(os.getenv("JOBS_DB", "jobs.db"))
@@ -27,10 +27,18 @@ REPO_RE = re.compile(r"^[\w.-]+/[\w.-]+$")
 MODEL_RE = re.compile(r"^[\w.-]+/[\w./-]+(#[\w.-]+)?$")
 BRANCH_RE = re.compile(r"^[\w./-]+$")
 
+# Free models only (from `opencode models`, no provider key needed)
 DEFAULT_MODELS = [
-    "anthropic/claude-sonnet-4-5", "anthropic/claude-opus-4-5",
-    "openai/gpt-5-codex", "google/gemini-2.5-pro",
-    "opencode/big-pickle",  # opencode zen free tier model id example
+    "opencode/big-pickle",
+    "opencode/deepseek-v4.1-flash-free",
+    "opencode/flint-v1.1-free",
+    "opencode/hy4-flash-free",
+    "opencode/iceman-free",
+    "opencode/mimo-v2.6-flash-free",
+    "opencode/muse-ember-1.1-free",
+    "opencode/nemotron-3.5-lightning-free",
+    "opencode/nemotron-3.5-super-vl-free",
+    "opencode/subq-savant-1.4-free",
 ]
 
 def require_token(authorization: str | None):
