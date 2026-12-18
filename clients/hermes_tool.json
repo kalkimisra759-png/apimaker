@@ -1,0 +1,26 @@
+{
+  "name": "run_opencode_job",
+  "description": "Start a remote coding job: OpenCode (with the chosen model) edits a GitHub repo on a GitHub Actions Linux runner, pushes a branch and opens a PR. Returns a job_id to poll.",
+  "parameters": {
+    "type": "object",
+    "required": ["repo", "prompt"],
+    "properties": {
+      "repo":   {"type": "string", "description": "owner/name of repo to edit"},
+      "prompt": {"type": "string", "description": "Task for OpenCode, e.g. 'fix the failing tests in tests/'"},
+      "model":  {"type": "string", "description": "provider/model#variant, e.g. anthropic/claude-sonnet-4-5", "default": "anthropic/claude-sonnet-4-5"},
+      "ref":    {"type": "string", "default": "main"},
+      "open_pr":{"type": "boolean", "default": true}
+    }
+  },
+  "request": {
+    "method": "POST",
+    "url": "${APIMAKER_BASE_URL}/v1/jobs",
+    "headers": {"Authorization": "Bearer ${APIMAKER_TOKEN}", "Content-Type": "application/json"},
+    "body_from_parameters": true
+  },
+  "poll": {
+    "method": "GET",
+    "url": "${APIMAKER_BASE_URL}/v1/jobs/{id}",
+    "done_when": "status in [succeeded, failed]"
+  }
+}

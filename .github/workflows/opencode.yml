@@ -1,0 +1,152 @@
+name: opencode-remote
+
+# Triggered ONLY by the apimaker API server (workflow_dispatch).
+# Runs OpenCode headless on a full Ubuntu (Linux) GitHub-hosted runner,
+# edits the target repo, pushes branch opencode/<job_id>, optionally opens a PR,
+# then POSTs the result back to the API (callback_url + CALLBACK_SECRET).
+
+on:
+  workflow_dispatch:
+    inputs:
+      job_id:
+        required: true
+        type: string
+      target_repo:
+        required: true
+        type: string
+        description: "owner/name"
+      target_ref:
+        required: false
+        type: string
+        default: "main"
+      prompt:
+        required: true
+        type: string
+      model:
+        required: true
+        type: string
+        description: "provider/model#variant"
+      branch:
+        required: true
+        type: string
+      open_pr:
+        required: false
+        type: string
+        default: "true"
+      callback_url:
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: write        # push the opencode/<job_id> branch (same-repo jobs)
+  pull-requests: write   # open the PR when open_pr=true
+
+jobs:
+  opencode:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      MODEL: ${{ inputs.model }}
+      # Provider keys live ONLY in repo secrets, never in dispatch inputs:
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      GOOGLE_GENERATIVE_AI_API_KEY: ${{ secrets.GOOGLE_GENERATIVE_AI_API_KEY }}
+      OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+      GH_TOKEN: ${{ secrets.TARGET_REPO_TOKEN || github.token }}
+    steps:
+      - name: Checkout target repo
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.target_repo }}
+          ref: ${{ inputs.target_ref }}
+          token: ${{ secrets.TARGET_REPO_TOKEN || github.token }}
+          path: work
+          fetch-depth: 0
+
+      - name: Install OpenCode
+        run: |
+          curl -fsSL https://opencode.ai/install | bash
+          echo "$HOME/.opencode/bin" >> "$GITHUB_PATH"
+          opencode --version
+
+      - name: Run OpenCode
+        id: oc
+        continue-on-error: true
+        working-directory: work
+        env:
+          PROMPT: ${{ inputs.prompt }}
+        run: |
+          set -o pipefail
+          opencode run --auto --standalone --format json \
+            --model "$MODEL" --title "apimaker ${{ inputs.job_id }}" \
+            "$PROMPT" 2>&1 | tee "$GITHUB_WORKSPACE/opencode-event-log.jsonl"
+
+      - name: Commit and push branch
+        id: push
+        working-directory: work
+        env:
+          BRANCH: ${{ inputs.branch }}
+          JOB_ID: ${{ inputs.job_id }}
+          MODEL: ${{ inputs.model }}
+        run: |
+          git config user.name "apimaker-bot"
+          git config user.email "apimaker-bot@users.noreply.github.com"
+          if [ -z "$(git status --porcelain)" ]; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          git checkout -B "$BRANCH"
+          git add -A
+          git commit -m "opencode(${MODEL}): ${JOB_ID}"
+          git push --force-with-lease origin "$BRANCH"
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+          echo "branch_url=https://github.com/${{ inputs.target_repo }}/tree/${BRANCH}" >> "$GITHUB_OUTPUT"
+
+      - name: Open PR
+        id: pr
+        if: inputs.open_pr == 'true' && steps.push.outputs.changed == 'true'
+        working-directory: work
+        env:
+          BRANCH: ${{ inputs.branch }}
+          BASE: ${{ inputs.target_ref }}
+        run: |
+          URL=$(gh pr create --repo "${{ inputs.target_repo }}" \
+            --head "$BRANCH" --base "$BASE" \
+            --title "OpenCode [${{ inputs.job_id }}]: ${{ inputs.model }}" \
+            --body "Automated change by apimaker job \`${{ inputs.job_id }}\` (model: \`${{ inputs.model }}\`).
+
+          Prompt:
+          ${{ inputs.prompt }}" 2>&1) || { echo "$URL"; exit 0; }
+          echo "$URL"
+          echo "pr_url=$URL" >> "$GITHUB_OUTPUT"
+
+      - name: Report back to API
+        if: always() && inputs.callback_url != ''
+        env:
+          CALLBACK_URL: ${{ inputs.callback_url }}
+          CALLBACK_SECRET: ${{ secrets.CALLBACK_SECRET }}
+          OC_OUTCOME: ${{ steps.oc.outcome }}
+          BRANCH_URL: ${{ steps.push.outputs.branch_url }}
+          PR_URL: ${{ steps.pr.outputs.pr_url }}
+        run: |
+          if [ "$OC_OUTCOME" = "success" ] || [ -n "$BRANCH_URL" ]; then STATUS=succeeded; else STATUS=failed; fi
+          payload=$(jq -cn --arg s "$STATUS" --arg b "${BRANCH_URL:-}" --arg p "${PR_URL:-}" \
+            '{status:$s, branch_url:$b, pr_url:$p, error:null}')
+          curl -fsS -X POST "$CALLBACK_URL" \
+            -H "Content-Type: application/json" \
+            -H "X-Callback-Secret: $CALLBACK_SECRET" \
+            -d "$payload" || true
+
+      - name: Fail if OpenCode failed and nothing was pushed
+        if: steps.oc.outcome != 'success' && steps.push.outputs.changed != 'true'
+        run: |
+          echo "::error::OpenCode failed (see opencode-event-log.jsonl artifact)"
+          exit 1
+
+      - name: Upload OpenCode log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: opencode-log-${{ inputs.job_id }}
+          path: opencode-event-log.jsonl
+          if-no-files-found: ignore
