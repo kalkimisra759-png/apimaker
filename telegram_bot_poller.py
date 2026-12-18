@@ -47,6 +47,22 @@ def _http_chat(url, key, model, messages):
     r.raise_for_status()
     return r.json()["choices"][0]["message"]["content"].strip()
 
+def _http_chat_stream(url, key, model, messages, on_delta):
+    """Streaming chat completions: calls on_delta(cumulative_text) per chunk."""
+    full = ""
+    with httpx.stream("POST", url, headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+                      json={"model": model, "messages": messages, "stream": True}, timeout=180) as r:
+        r.raise_for_status()
+        for line in r.iter_lines():
+            if not line.startswith("data:"): continue
+            chunk = line[5:].strip()
+            if chunk == "[DONE]": break
+            try: delta = _json.loads(chunk)["choices"][0]["delta"].get("content") or ""
+            except Exception: continue
+            if delta:
+                full += delta; on_delta(full)
+    return full.strip()
+
 def _cli_text(stdout: str) -> str:
     """Last text part from `opencode run --format json` event lines."""
     text = ""
@@ -74,27 +90,32 @@ def _cli_chat(messages, model):
     if not text: raise RuntimeError(f"opencode returned no text (rc={out.returncode}) stdout_tail={out.stdout[-400:]!r}")
     return text
 
-def _chat_once(messages):
+def _chat_once(messages, on_delta=None):
+    def call(url, key, model):
+        if on_delta:
+            try: return _http_chat_stream(url, key, model, messages, on_delta)
+            except Exception: return _http_chat(url, key, model, messages)  # streaming unsupported -> plain
+        return _http_chat(url, key, model, messages)
     if os.getenv("OPENAI_API_KEY"):
-        return _http_chat("https://api.openai.com/v1/chat/completions", os.environ["OPENAI_API_KEY"],
-                          os.getenv("CHAT_MODEL_OPENAI", "gpt-4o-mini"), messages)
+        return call("https://api.openai.com/v1/chat/completions", os.environ["OPENAI_API_KEY"],
+                    os.getenv("CHAT_MODEL_OPENAI", "gpt-4o-mini"))
     if os.getenv("GOOGLE_GENERATIVE_AI_API_KEY"):
-        return _http_chat("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
-                          os.environ["GOOGLE_GENERATIVE_AI_API_KEY"],
-                          os.getenv("CHAT_MODEL_GEMINI", "gemini-2.5-flash"), messages)
+        return call("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+                    os.environ["GOOGLE_GENERATIVE_AI_API_KEY"],
+                    os.getenv("CHAT_MODEL_GEMINI", "gemini-2.5-flash"))
     if os.getenv("OPENCODE_API_KEY"):
-        return _http_chat("https://opencode.ai/zen/v1/chat/completions", os.environ["OPENCODE_API_KEY"],
-                          "big-pickle" if CHAT_MODEL.startswith("opencode/") else CHAT_MODEL, messages)
-    return _cli_chat(messages, CHAT_MODEL)
+        return call("https://opencode.ai/zen/v1/chat/completions", os.environ["OPENCODE_API_KEY"],
+                    "big-pickle" if CHAT_MODEL.startswith("opencode/") else CHAT_MODEL)
+    return _cli_chat(messages, CHAT_MODEL)   # CLI emits only final text — caller shows progress edits meanwhile
 
-def chat_reply(chat_id: str, text: str) -> str:
+def chat_reply(chat_id: str, text: str, on_progress=None) -> str:
     hist = chat_history.setdefault(chat_id, [])
     messages = [{"role": "system", "content": SYSTEM}] + hist + [{"role": "user", "content": text}]
     reply = None
     with _chat_lock:
         for attempt in (1, 2, 3):
             try:
-                reply = _chat_once(messages); break
+                reply = _chat_once(messages, on_delta=on_progress); break
             except Exception as e:
                 print(f"chat backend attempt {attempt} failed: {e}", flush=True)
     if reply is None:
@@ -109,19 +130,61 @@ API = f"https://api.telegram.org/bot{TG_TOKEN}"
 ALLOWED = {s for s in os.getenv("TELEGRAM_ALLOWED_CHAT_IDS", "").split(",") if s}  # empty = open to all
 
 
-def tg_send(chat_id: str, text: str):
-    if not TG_TOKEN: return
-    payload = {"chat_id": chat_id, "text": text[:4000], "parse_mode": "Markdown"}
-    r = httpx.post(f"{API}/sendMessage", json=payload, timeout=30)
+def tg_send_msg(chat_id: str, text: str):
+    """Send a message, return its message_id (for later edits) or None."""
+    if not TG_TOKEN: return None
+    r = httpx.post(f"{API}/sendMessage",
+                   json={"chat_id": chat_id, "text": text[:4000], "parse_mode": "Markdown"}, timeout=30)
     if not r.json().get("ok"):   # e.g. Markdown parse error — retry as plain text, and log it
         print(f"sendMessage rejected ({r.text[:200]}); retrying plain", flush=True)
         r = httpx.post(f"{API}/sendMessage",
                        json={"chat_id": chat_id, "text": text[:4000]}, timeout=30)
         print(f"plain retry ok={r.json().get('ok')}", flush=True)
+    return (r.json().get("result") or {}).get("message_id")
+
+def tg_send(chat_id: str, text: str):
+    tg_send_msg(chat_id, text)
+
+def tg_edit_msg(chat_id: str, msg_id, text: str) -> bool:
+    """Edit a previously sent message in place (live/streaming updates)."""
+    if not TG_TOKEN or not msg_id: return False
+    r = httpx.post(f"{API}/editMessageText",
+                   json={"chat_id": chat_id, "message_id": msg_id, "text": text[:4000]}, timeout=30)
+    return bool(r.json().get("ok"))
+
+
+def watch_job(chat_id: str, job_id: str, interval=15, max_polls=240, send=None):
+    """Post live progress for a /run job until it succeeds/fails (in a thread)."""
+    send = send or tg_send
+    auth = f"Bearer {os.getenv('API_TOKEN', '')}" if os.getenv("API_TOKEN") else None
+    last, t0 = "queued", time.time()
+    for _ in range(max_polls):
+        time.sleep(interval)
+        try:
+            job = m.get_job(job_id, authorization=auth)
+        except Exception as e:
+            print(f"watch_job {job_id}: {e}", flush=True); continue
+        st = job.get("status")
+        elapsed = int(time.time() - t0)
+        if st != last:
+            if st == "running":
+                send(chat_id, f"▶️ Job `{job_id}` running ({elapsed}s)\n{job.get('run_url') or ''}")
+            elif st == "succeeded":
+                link = job.get("pr_url") or job.get("branch_url") or job.get("run_url") or ""
+                send(chat_id, f"✅ Job `{job_id}` succeeded in {elapsed}s\n{link}".strip())
+                return
+            elif st == "failed":
+                send(chat_id, f"❌ Job `{job_id}` failed\n{job.get('error') or job.get('run_url') or ''}".strip())
+                return
+            last = st
+        elif st == "running" and elapsed and elapsed % 75 < interval:  # ~75s heartbeat, no spam
+            send(chat_id, f"⏳ Job `{job_id}` still running… {elapsed}s\n{job.get('run_url') or ''}".strip())
+    send(chat_id, f"⏳ Job `{job_id}` still running after {int(time.time()-t0)}s — check /status {job_id}")
 
 
 def handle_message(chat_id: str, text: str, send=None):
     """One Telegram message -> reply via send(chat_id, text). Returns reply or None."""
+    custom_send = send is not None          # tests inject a fake sender: skip live-edit machinery
     send = send or tg_send
     if ALLOWED and chat_id not in ALLOWED:
         return None
@@ -156,7 +219,11 @@ def handle_message(chat_id: str, text: str, send=None):
             job = m.create_and_dispatch(JobIn(
                 repo=parts[1], prompt=parts[2],
                 model=m.tg_state.get(chat_id, m.DEFAULT_MODEL), client="telegram"))
-            return send(chat_id, f"Job `{job['id']}` queued on {parts[1]} with {job['model']}.\nCheck: /status {job['id']}")
+            send(chat_id, f"Job `{job['id']}` queued on {parts[1]} with {job['model']}.\n"
+                          "I'll post live progress here as it runs. Check anytime: /status " + job["id"])
+            if not custom_send and TG_TOKEN:
+                threading.Thread(target=watch_job, args=(chat_id, job["id"]), daemon=True).start()
+            return None
         except Exception as e:  # HTTPException or GitHubError
             return send(chat_id, f"Failed to start job: {getattr(e, 'detail', e)}")
     if text.startswith("/status"):
@@ -170,7 +237,31 @@ def handle_message(chat_id: str, text: str, send=None):
     if TG_TOKEN:
         try: httpx.post(f"{API}/sendChatAction", json={"chat_id": chat_id, "action": "typing"}, timeout=10)
         except Exception: pass
-    return send(chat_id, chat_reply(chat_id, text))
+    if custom_send or not TG_TOKEN:
+        return send(chat_id, chat_reply(chat_id, text))
+    # Live mode: placeholder message edited in place — streamed tokens when an
+    # HTTP backend is used, elapsed-time progress while the CLI backend runs.
+    mid = tg_send_msg(chat_id, "✍️ Thinking…")
+    if not mid:
+        return send(chat_id, chat_reply(chat_id, text))
+    state = {"streamed": "", "last_edit": 0.0}
+    def maybe_edit(txt):
+        now = time.time()
+        if now - state["last_edit"] >= 3:
+            state["last_edit"] = now; tg_edit_msg(chat_id, mid, txt)
+    def on_progress(cumulative):
+        state["streamed"] = cumulative; maybe_edit(cumulative)
+    stop = threading.Event()
+    def heartbeat():
+        t0 = time.time()
+        while not stop.wait(5):
+            if not state["streamed"]:
+                maybe_edit(f"✍️ Thinking… ({int(time.time()-t0)}s)")
+    hb = threading.Thread(target=heartbeat, daemon=True); hb.start()
+    reply = chat_reply(chat_id, text, on_progress=on_progress)
+    stop.set(); hb.join(timeout=6)
+    tg_edit_msg(chat_id, mid, reply) or send(chat_id, reply)
+    return None
 
 
 def setup_bot():

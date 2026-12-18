@@ -46,12 +46,24 @@ def test_cli_text_parses_last_text_event():
 
 def test_chat_reply_retries_once(monkeypatch):
     calls = []
-    def flaky(messages):
+    def flaky(messages, on_delta=None):
         calls.append(1)
         if len(calls) == 1: raise RuntimeError("boom")
         return "recovered"
     monkeypatch.setattr(p, "_chat_once", flaky)
     assert p.chat_reply("retry-chat", "hi") == "recovered" and len(calls) == 2
+
+def test_watch_job_posts_transitions(monkeypatch):
+    import app.main as m
+    seq = iter([
+        {"status": "dispatched"}, {"status": "running", "run_url": "http://x/run"},
+        {"status": "running", "run_url": "http://x/run"},
+        {"status": "succeeded", "pr_url": "http://x/pr", "run_url": "http://x/run"},
+    ])
+    monkeypatch.setattr(m, "get_job", lambda jid, authorization=None: next(seq))
+    sent = []
+    p.watch_job("42", "job1", interval=0.01, max_polls=10, send=lambda c, t: sent.append(t))
+    assert any("running" in s for s in sent) and any("succeeded" in s and "http://x/pr" in s for s in sent)
 
 def test_bad_run_usage():
     msgs, send = _send_cap()
