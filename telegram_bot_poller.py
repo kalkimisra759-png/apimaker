@@ -27,9 +27,63 @@ def _load_dotenv(path=".env"):
 _load_dotenv()
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-import httpx
+import httpx, json as _json, subprocess, threading
 import app.main as m          # handlers, store, tg_state, tg_send (reads env at import)
 from app.main import JobIn, REPO_RE, MODEL_RE
+
+# ---------------- normal chat (LLM) ----------------
+chat_history: dict[str, list] = {}   # chat_id -> [{role, content}] (capped)
+CHAT_MODEL = os.getenv("CHAT_MODEL", "opencode/big-pickle")
+SYSTEM = ("You are x_origin_bot, a friendly Telegram assistant linked to the apimaker "
+          "remote-coding system. Answer normal chat normally and concisely. "
+          "If the user wants code created/fixed in a GitHub repo, tell them to use "
+          "/run owner/repo <task> and name a model with /model.")
+
+def _http_chat(url, key, model, messages):
+    r = httpx.post(url, headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+                   json={"model": model, "messages": messages}, timeout=120)
+    r.raise_for_status()
+    return r.json()["choices"][0]["message"]["content"].strip()
+
+def _cli_chat(messages, model):
+    """Fallback when no API key: local `opencode run` (works keyless for free models here)."""
+    prompt = "\n".join(f"{x['role']}: {x['content']}" for x in messages)
+    out = subprocess.run(["opencode", "run", "--standalone", "--format", "json", "--model", model, prompt],
+                         cwd="/tmp", capture_output=True, text=True, timeout=180)
+    if out.returncode != 0:
+        raise RuntimeError(f"opencode rc={out.returncode}: {out.stderr[-300:]}")
+    text = ""
+    for line in out.stdout.splitlines():
+        try: ev = _json.loads(line)
+        except Exception: continue
+        part = ev.get("part") or {}
+        if ev.get("type") == "text" and part.get("text"): text = part["text"]
+    if not text: raise RuntimeError("opencode returned no text")
+    return text.strip()
+
+def chat_reply(chat_id: str, text: str) -> str:
+    hist = chat_history.setdefault(chat_id, [])
+    messages = [{"role": "system", "content": SYSTEM}] + hist + [{"role": "user", "content": text}]
+    try:
+        if os.getenv("OPENAI_API_KEY"):
+            reply = _http_chat("https://api.openai.com/v1/chat/completions", os.environ["OPENAI_API_KEY"],
+                               os.getenv("CHAT_MODEL_OPENAI", "gpt-4o-mini"), messages)
+        elif os.getenv("GOOGLE_GENERATIVE_AI_API_KEY"):
+            reply = _http_chat("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+                               os.environ["GOOGLE_GENERATIVE_AI_API_KEY"],
+                               os.getenv("CHAT_MODEL_GEMINI", "gemini-2.5-flash"), messages)
+        elif os.getenv("OPENCODE_API_KEY"):
+            reply = _http_chat("https://opencode.ai/zen/v1/chat/completions", os.environ["OPENCODE_API_KEY"],
+                               "big-pickle" if CHAT_MODEL.startswith("opencode/") else CHAT_MODEL, messages)
+        else:
+            reply = _cli_chat(messages, CHAT_MODEL)
+    except Exception as e:
+        print(f"chat backend failed: {e}", flush=True)
+        return ("Sorry, my chat brain is unavailable right now (backend error). "
+                "Coding commands still work: /run owner/repo <task>, /model, /models, /status <job_id>.")
+    hist.append({"role": "user", "content": text}); hist.append({"role": "assistant", "content": reply})
+    del hist[:-20]  # keep last 20 messages (~10 turns)
+    return reply
 
 TG_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
 API = f"https://api.telegram.org/bot{TG_TOKEN}"
@@ -53,10 +107,16 @@ def handle_message(chat_id: str, text: str, send=None):
     if ALLOWED and chat_id not in ALLOWED:
         return None
     if text.startswith(("/start", "/help")):
-        return send(chat_id, "Remote OpenCode bot — open to everyone.\n"
-                     "`/model provider/model` — pick the coding model\n"
-                     "`/run owner/repo <task>` — start a GitHub Actions OpenCode job\n"
-                     "`/status <job_id>` — check a job (branch + PR link when done)")
+        return send(chat_id, "Hello! I can chat normally, and I can also run coding jobs via OpenCode on GitHub.\n"
+                     "Just send any message to chat.\n"
+                     "`/run owner/repo <task>` — start a coding job (branch + PR when done)\n"
+                     "`/model opencode/big-pickle` — pick coding model\n"
+                     "`/models` — list all models\n"
+                     "`/status <job_id>` — check a job")
+    if text.startswith("/models"):
+        lines = ["Coding models (use with /model and /run):"] + [f"• {x}" for x in m.DEFAULT_MODELS] + \
+                ["", f"Chat model: {CHAT_MODEL}", "Any provider/model#variant works — /model sets it per chat."]
+        return send(chat_id, "\n".join(lines))
     if text.startswith("/model"):
         parts = text.split(None, 1)
         if len(parts) < 2:
@@ -87,12 +147,11 @@ def handle_message(chat_id: str, text: str, send=None):
             return send(chat_id, "Job not found. Usage: /status <job_id>")
         extra = job.get("pr_url") or job.get("run_url") or job.get("branch_url") or job.get("error") or ""
         return send(chat_id, f"Job `{job['id']}` on {job['repo']}: *{job['status']}*\n{extra}")
-    # Plain text (questions, greetings): never stay silent — explain what the bot does
-    return send(chat_id, "I run coding jobs on GitHub via OpenCode — I don't chat or answer general questions. "
-                 "To create/fix code or files in a repo, send:\n"
-                 "/run owner/repo <task>\n"
-                 "e.g. /run kalkimisra759-png/apimaker write a short note file explaining speech synthesis in SPEECH.md\n"
-                 "Commands: /model (pick model) /status <job_id> /start (help)")
+    # Plain text: normal conversation via LLM chat backend
+    if TG_TOKEN:
+        try: httpx.post(f"{API}/sendChatAction", json={"chat_id": chat_id, "action": "typing"}, timeout=10)
+        except Exception: pass
+    return send(chat_id, chat_reply(chat_id, text))
 
 
 def setup_bot():
@@ -103,7 +162,8 @@ def setup_bot():
         {"command": "run", "description": "Start an OpenCode job: /run owner/repo <task>"},
         {"command": "model", "description": "Show/set model: /model provider/model"},
         {"command": "status", "description": "Job status: /status <job_id>"},
-        {"command": "start", "description": "What this bot does"},
+        {"command": "models", "description": "List all models"},
+        {"command": "start", "description": "What this bot does — or just chat normally"},
     ]}, timeout=30)
     httpx.post(f"{API}/setDescription", json={
         "description": "Remote OpenCode: send /run owner/repo <task> and watch code, text or images get created in a GitHub PR. Model selectable per chat with /model."}, timeout=30)
@@ -129,7 +189,7 @@ def main():
                 text = (msg.get("text") or "").strip()
                 if chat_id and text:
                     print(f"[{chat_id}] {text[:120]}", flush=True)
-                    handle_message(chat_id, text)
+                    threading.Thread(target=handle_message, args=(chat_id, text), daemon=True).start()
         except Exception as e:
             print(f"poll error: {e}; retrying in 5s", flush=True); time.sleep(5)
 

@@ -13,7 +13,7 @@ def _send_cap():
 def test_open_to_all_random_chat():
     msgs, send = _send_cap()
     p.handle_message("999999999", "/start", send=send)   # arbitrary chat id, no allowlist
-    assert msgs and "Remote OpenCode bot" in msgs[0][1]
+    assert msgs and "I can chat normally" in msgs[0][1]
 
 def test_run_dispatches_job(monkeypatch):
     import app.main as m
@@ -30,10 +30,16 @@ def test_model_command_validation():
     p.handle_message("42", "/model nonsense", send=send)
     assert "provider/model" in msgs[0][1]
 
-def test_plain_text_gets_helpful_reply():
+def test_plain_text_goes_to_chat(monkeypatch):
+    monkeypatch.setattr(p, "chat_reply", lambda cid, txt: "Speech synthesis is text-to-speech.")
     msgs, send = _send_cap()
     p.handle_message("42", "hi, what is speech synthesis?", send=send)
-    assert msgs and "/run owner/repo" in msgs[0][1]
+    assert msgs and "text-to-speech" in msgs[0][1]
+
+def test_models_command_lists_all():
+    msgs, send = _send_cap()
+    p.handle_message("42", "/models", send=send)
+    assert msgs and "opencode/big-pickle" in msgs[0][1] and "claude-sonnet" in msgs[0][1]
 
 def test_model_placeholder_rejected():
     msgs, send = _send_cap()
