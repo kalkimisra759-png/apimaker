@@ -117,7 +117,7 @@ jobs:
             --body "Automated change by apimaker job \`${{ inputs.job_id }}\` (model: \`${{ inputs.model }}\`).
 
           Prompt:
-          ${{ inputs.prompt }}" 2>&1) || { echo "$URL"; exit 0; }
+          ${{ inputs.prompt }}" 2>&1) || { echo "::warning::PR creation failed (branch is pushed): $URL"; exit 0; }
           echo "$URL"
           echo "pr_url=$URL" >> "$GITHUB_OUTPUT"
 
