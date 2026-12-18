@@ -68,6 +68,7 @@ jobs:
         run: |
           curl -fsSL https://opencode.ai/install | bash
           echo "$HOME/.opencode/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.opencode/bin:$PATH"   # GITHUB_PATH only applies to later steps
           opencode --version
 
       - name: Run OpenCode
